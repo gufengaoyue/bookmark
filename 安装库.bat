@@ -1,2 +1,2 @@
 @eaho off
-pip install flask flask_cors
+pip install -r requirements.txt
