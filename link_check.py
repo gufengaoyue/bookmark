@@ -88,6 +88,16 @@ def _find_curl():
 
 _CURL_EXE = _find_curl()
 
+# 服务用 pythonw 启动时没有控制台，子进程若不带 CREATE_NO_WINDOW 会各自弹出一个
+# 空白控制台窗口（批量检测时很多链接走 curl 复核，就会在桌面上层叠出一堆窗口）。
+_NO_WINDOW_FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+try:
+    _HIDE_STARTUPINFO = subprocess.STARTUPINFO()
+    _HIDE_STARTUPINFO.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    _HIDE_STARTUPINFO.wShowWindow = subprocess.SW_HIDE
+except Exception:
+    _HIDE_STARTUPINFO = None
+
 
 def _curl_probe(url):
     """用系统 curl 复测一次。成功返回 (state, code, reason)，否则 None。"""
@@ -103,7 +113,9 @@ def _curl_probe(url):
     ]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT + 4,
-                           errors='ignore')
+                           errors='ignore', stdin=subprocess.DEVNULL,
+                           creationflags=_NO_WINDOW_FLAGS,
+                           startupinfo=_HIDE_STARTUPINFO)
     except Exception:
         return None
     try:
@@ -411,6 +423,17 @@ def drop(ids):
             changed = True
     if not changed:
         return
+    # 同步重算 summary，避免删除后顶部统计条还停在旧数字
+    counts = {'ok': 0, 'dead': 0, 'unknown': 0, 'skipped': 0}
+    for v in res.values():
+        st = v.get('state') if isinstance(v, dict) else None
+        if st in counts:
+            counts[st] += 1
+    summary = dict(data.get('summary') or {})
+    summary.update(counts)
+    summary['done'] = len(res)
+    summary['total'] = len(res)
+    data['summary'] = summary
     try:
         tmp = RESULT_FILE + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
