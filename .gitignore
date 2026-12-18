@@ -19,6 +19,9 @@ static/api/links.json.tmp
 # 分组注册表（空分组名单，也是个人数据）
 static/api/groups.json
 static/api/groups.json.tmp
+# 批量检测结果（派生数据，可随时重跑）
+static/api/check_result.json
+static/api/check_result.json.tmp
 static/api/icon/
 # 若要给别人演示，可保留一个示例文件：
 # static/api/links.example.json

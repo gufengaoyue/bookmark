@@ -45,6 +45,15 @@ function toggleViewMode() {
   applyViewMode();
   renderCards();
 }
+// ---------- 批量检测 / 批量删除 状态 ----------
+let checkResults = {};        // id(str) -> {state:'ok'|'dead'|'unknown'|'skipped', code, reason, ms, at}
+let checkMeta = null;         // {checked_at, summary}
+let checkFilter = 'all';      // all | dead | unknown
+let checkPollTimer = null;    // 轮询句柄；非空表示检测进行中
+let selectMode = false;       // 批量删除选择模式
+let selectedIds = new Set();
+const CHECK_API = API_ORIGIN + '/api/links/check';
+
 // 拖拽状态：卡片拖到左侧分组上 = 改所属分组
 let draggingCardId = null;
 let groupDropDone = false;
@@ -230,7 +239,8 @@ async function loadData() {
     try {
       const [linksResp, groupsResp] = await Promise.all([
         fetch(server),
-        fetch(groupServer).catch(() => null)
+        fetch(groupServer).catch(() => null),
+        loadCheckResults()
       ]);
       allData = await linksResp.json();
       if (groupsResp && groupsResp.ok) {
@@ -242,6 +252,8 @@ async function loadData() {
       applyViewMode();
       renderGroups();
       renderCards();
+      renderCheckBar();
+      resumeCheckPolling();
       clearAutofill();
     } catch (error) {
       console.error('加载失败:', error);
@@ -630,9 +642,45 @@ function escapeHtml(s) {
 }
 function escapeAttr(s) { return escapeHtml(s); }
 
+// 当前视图要显示的书签 = 分组/搜索 + 检测结果筛选
+function getDisplayItems() {
+  let items = getVisibleItems();
+  if (checkFilter !== 'all') {
+    items = items.filter(it => {
+      const r = checkResults[String(it.id)];
+      return r && r.state === checkFilter;
+    });
+  }
+  return items;
+}
+
+// ---------- 检测结果徽标 ----------
+const CHECK_STATE_INFO = {
+  ok:      { cls: 'ok',      sym: '✓', label: '正常' },
+  dead:    { cls: 'dead',    sym: '✕', label: '失效' },
+  unknown: { cls: 'unknown', sym: '!', label: '无法确认' },
+  skipped: { cls: 'skipped', sym: '–', label: '已跳过' },
+};
+
+function checkTipText(r) {
+  const info = CHECK_STATE_INFO[r.state] || CHECK_STATE_INFO.unknown;
+  let s = info.label;
+  if (r.code) s += ` · HTTP ${r.code}`;
+  if (r.reason && r.reason !== 'non_http' && r.reason !== 'not_found') s += ` · ${r.reason}`;
+  if (r.ms) s += ` · ${r.ms}ms`;
+  return s;
+}
+
+function checkBadgeHtml(item) {
+  const r = checkResults[String(item.id)];
+  if (!r) return '';
+  const info = CHECK_STATE_INFO[r.state] || CHECK_STATE_INFO.unknown;
+  return `<span class="chk-badge ${info.cls}" title="${escapeAttr('链接检测：' + checkTipText(r))}">${info.sym}</span>`;
+}
+
 function renderCards() {
     const container = document.getElementById('cards');
-    const items = getVisibleItems();
+    const items = getDisplayItems();
     const totalEl = document.getElementById('group-total');
     if (totalEl) totalEl.textContent = `${getGroupList().length} 组 · ${allData.length} 条`;
 
@@ -640,12 +688,15 @@ function renderCards() {
     const listMode = searching || viewMode === 'list';
     container.classList.toggle('card-grid', !listMode);
     container.classList.toggle('result-grid', listMode);
+    container.classList.toggle('selecting', selectMode);
 
     if (!items.length) {
-      const msg = searching
-        ? '没有找到匹配的书签'
-        : `「${activeGroup}」还没有书签，把卡片拖进来就能收进这个分组`;
+      let msg;
+      if (checkFilter !== 'all') msg = checkFilter === 'dead' ? '当前视图没有「失效」的书签' : '当前视图没有「无法确认」的书签';
+      else if (searching) msg = '没有找到匹配的书签';
+      else msg = `「${activeGroup}」还没有书签，把卡片拖进来就能收进这个分组`;
       container.innerHTML = `<div class="empty-tip">${escapeHtml(msg)}</div>`;
+      renderSelBar();
       return;
     }
 
@@ -653,6 +704,7 @@ function renderCards() {
     if (listMode) {
       container.innerHTML = `
         <div class="result-head">
+          ${selectMode ? '<span class="r-cell r-sel"></span>' : ''}
           <span class="r-cell">分组</span>
           <span class="r-cell">添加日期</span>
           <span class="r-cell">名称</span>
@@ -663,11 +715,16 @@ function renderCards() {
         const url = item.url || '';
         const shortUrl = url.replace(/^https?:\/\//i, '');
         const name = cleanName(item.name);
+        const key = String(item.id);
+        const r = checkResults[key];
+        const stateCls = (r && r.state !== 'ok') ? ` is-${r.state}` : '';
+        const sel = selectedIds.has(key);
         return `
-        <div class="result-row" data-id="${item.id}">
+        <div class="result-row${sel ? ' selected' : ''}${stateCls}" data-id="${item.id}">
+          ${selectMode ? `<span class="r-cell r-sel"><span class="sel-box${sel ? ' on' : ''}"></span></span>` : ''}
           <span class="r-cell r-group" title="${escapeAttr(group)}">${escapeHtml(clipText(group, 16))}</span>
           <span class="r-cell r-date">${formatAddedDate(item.id)}</span>
-          <span class="r-cell r-name" title="${escapeAttr(name + '\n分组：' + group)}">${escapeHtml(clipText(name, 20))}</span>
+          <span class="r-cell r-name" title="${escapeAttr(name + '\n分组：' + group)}">${checkBadgeHtml(item)}${escapeHtml(clipText(name, 20))}</span>
           <a class="r-cell r-link" href="${escapeAttr(url)}" target="_blank"
              title="${escapeAttr(name + '\n' + url + '\n分组：' + group)}">
             <img class="r-icon" src="${escapeAttr(item.icon || '')}" alt=""
@@ -680,6 +737,7 @@ function renderCards() {
           </span>
         </div>`;
       }).join('');
+      renderSelBar();
       return;
     }
 
@@ -688,13 +746,18 @@ function renderCards() {
       const shortUrl = url.replace(/^https?:\/\//i, '');
       const group = normalizeGroup(item.group);
       const name = cleanName(item.name);
+      const key = String(item.id);
+      const r = checkResults[key];
+      const stateCls = (r && r.state !== 'ok') ? ` is-${r.state}` : '';
+      const sel = selectedIds.has(key);
       return `
-            <div class="card" data-id="${item.id}" draggable="true">
+            <div class="card${sel ? ' selected' : ''}${stateCls}" data-id="${item.id}" draggable="${selectMode ? 'false' : 'true'}">
+                ${selectMode ? `<span class="sel-box${sel ? ' on' : ''}"></span>` : ''}
                 <a href="${url}" target="_blank" class="card-link"
                    title="${escapeAttr(name + '\n' + url + '\n分组：' + group)}">
                     <img src="${item.icon}" class="card-icon" onerror="this.style.display='none'" onload="this.style.display='block'">
                     <div class="card-content">
-                        <h3 class="card-title">${escapeHtml(name)}</h3>
+                        <h3 class="card-title">${checkBadgeHtml(item)}${escapeHtml(name)}</h3>
                         <div class="card-url">${escapeHtml(shortUrl)}</div>
                     </div>
                 </a>
@@ -705,6 +768,256 @@ function renderCards() {
        </div>`;
     }).join('');
     initDragAndDrop();   // 每次重新渲染卡片都重新绑定拖拽（否则切分组/搜索后拖拽失效）
+    renderSelBar();
+}
+
+// ==================== 批量检测链接是否失效 ====================
+async function loadCheckResults() {
+  try {
+    const r = await fetch(CHECK_API + '/results');
+    if (!r.ok) return;
+    const d = await r.json();
+    checkResults = (d && d.results) || {};
+    checkMeta = (d && d.summary && Object.keys(d.summary).length)
+      ? { checked_at: d.checked_at || 0, summary: d.summary } : null;
+  } catch (e) { /* 还没有检测结果属于正常情况 */ }
+}
+
+function formatStamp(sec) {
+  const n = Number(sec);
+  if (!n) return '';
+  const d = new Date(n * 1000);
+  if (isNaN(d.getTime())) return '';
+  const p = x => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function fmtEta(sec) {
+  if (!sec || sec < 0) return '';
+  if (sec < 60) return `${sec} 秒`;
+  return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
+}
+
+function setCheckBtnText(t) {
+  const el = document.getElementById('checkBtnText');
+  if (el) el.textContent = t;
+}
+
+// 页面刷新后，若后台检测还在跑，接着轮询进度
+async function resumeCheckPolling() {
+  if (checkPollTimer) return;
+  try {
+    const r = await fetch(CHECK_API + '/progress');
+    if (!r.ok) return;
+    const p = await r.json();
+    if (p && p.running) {
+      updateCheckRunningUI(p);
+      startCheckPolling();
+    }
+  } catch (e) {}
+}
+
+function startCheckPolling() {
+  if (checkPollTimer) return;
+  const tick = async () => {
+    try {
+      const r = await fetch(CHECK_API + '/progress');
+      if (!r.ok) return;
+      const p = await r.json();
+      if (p.running) { updateCheckRunningUI(p); return; }
+      clearInterval(checkPollTimer); checkPollTimer = null;
+      setCheckBtnText('批量检测');
+      await loadCheckResults();
+      renderCheckBar();
+      renderCards();
+      if (p.error) tip('检测出错：' + p.error, 'error');
+      else if (p.canceled) tip(`检测已停止：已检 ${p.done}/${p.total}`, 'warn');
+      else tip(`检测完成：正常 ${p.ok} · 失效 ${p.dead} · 无法确认 ${p.unknown}`, p.dead ? 'warn' : 'success');
+    } catch (e) { /* 本地服务偶发抖动，下一轮再试 */ }
+  };
+  checkPollTimer = setInterval(tick, 1000);
+  tick();
+}
+
+function updateCheckRunningUI(p) {
+  const bar = document.getElementById('checkBar');
+  if (!bar) return;
+  const total = p.total || 0, done = p.done || 0;
+  const pct = total ? Math.round(done / total * 100) : 0;
+  bar.style.display = 'flex';
+  bar.className = 'action-bar check-bar running';
+  bar.innerHTML = `
+    <span class="chk-sum">检测中 ${done}/${total}（${pct}%）</span>
+    <span class="chk-mini ok">正常 ${p.ok || 0}</span>
+    <span class="chk-mini dead">失效 ${p.dead || 0}</span>
+    <span class="chk-mini unknown">无法确认 ${p.unknown || 0}</span>
+    <div class="chk-progress"><i style="width:${pct}%"></i></div>
+    <span class="chk-eta">${p.eta ? '剩余约 ' + fmtEta(p.eta) : ''}</span>
+    <button class="chip" onclick="stopCheck()">停止</button>`;
+  setCheckBtnText(`检测中 ${done}/${total}`);
+}
+
+function renderCheckBar() {
+  const bar = document.getElementById('checkBar');
+  if (!bar || checkPollTimer) return;   // 检测运行中由 updateCheckRunningUI 接管
+  if (!checkMeta) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  const s = checkMeta.summary || {};
+  bar.style.display = 'flex';
+  bar.className = 'action-bar check-bar';
+  bar.innerHTML = `
+    <span class="chk-sum">最近检测 ${escapeHtml(formatStamp(checkMeta.checked_at))} · 正常 ${s.ok || 0} · 失效 ${s.dead || 0} · 无法确认 ${s.unknown || 0} · 跳过 ${s.skipped || 0}</span>
+    <button class="chip${checkFilter === 'all' ? ' on' : ''}" onclick="setCheckFilter('all')">全部</button>
+    <button class="chip dead${checkFilter === 'dead' ? ' on' : ''}" onclick="setCheckFilter('dead')">仅看失效（${s.dead || 0}）</button>
+    <button class="chip unknown${checkFilter === 'unknown' ? ' on' : ''}" onclick="setCheckFilter('unknown')">无法确认（${s.unknown || 0}）</button>
+    <span class="chk-spacer"></span>
+    <button class="chip" onclick="clearCheckResults()">清除结果</button>`;
+}
+
+function setCheckFilter(f) {
+  checkFilter = (f === 'dead' || f === 'unknown') ? f : 'all';
+  renderCheckBar();
+  renderCards();
+}
+
+async function clearCheckResults() {
+  if (window.JGY && JGY.confirm) {
+    const ok = await JGY.confirm({
+      title: '清除检测结果', message: '会清掉最近一次的检测结果（不影响书签本身）。',
+      confirmText: '清除', cancelText: '取消', type: 'warn'
+    });
+    if (!ok) return;
+  }
+  try {
+    const r = await fetch(CHECK_API + '/clear', { method: 'POST' });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || '清除失败');
+    checkResults = {}; checkMeta = null; checkFilter = 'all';
+    renderCheckBar();
+    renderCards();
+    tip('已清除检测结果', 'success');
+  } catch (e) { tip(e.message || '清除失败', 'error'); }
+}
+
+async function startBatchCheck() {
+  if (checkPollTimer) { tip('检测正在进行中，请等它结束或点「停止」', 'info'); return; }
+  const total = allData.length;
+  if (!total) { tip('还没有书签可检测', 'warn'); return; }
+  if (window.JGY && JGY.confirm) {
+    const ok = await JGY.confirm({
+      title: '批量检测书签链接',
+      message: `将检测全部 ${total} 条书签的链接是否可访问（非 http 链接自动跳过）。\n后台运行，可继续使用页面，大约 1~3 分钟。`,
+      confirmText: '开始检测', cancelText: '取消', type: 'info'
+    });
+    if (!ok) return;
+  }
+  try {
+    const r = await fetch(CHECK_API, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || '启动失败');
+    tip(`已开始检测 ${d.total || total} 条书签（${d.hosts || 0} 个域名）`, 'info');
+    startCheckPolling();
+  } catch (e) { tip('检测启动失败：' + (e.message || e), 'error'); }
+}
+
+async function stopCheck() {
+  try {
+    await fetch(CHECK_API + '/stop', { method: 'POST' });
+    tip('正在停止检测…', 'info');
+  } catch (e) { tip('停止失败', 'error'); }
+}
+
+// ==================== 批量删除（选择模式） ====================
+function toggleSelectMode() {
+  selectMode = !selectMode;
+  selectedIds.clear();
+  const btn = document.getElementById('batchDelBtn');
+  if (btn) btn.classList.toggle('active', selectMode);
+  const txt = document.getElementById('batchDelText');
+  if (txt) txt.textContent = selectMode ? '退出选择' : '批量删除';
+  renderCards();
+}
+
+function toggleSelect(id) {
+  const key = String(id);
+  if (selectedIds.has(key)) selectedIds.delete(key); else selectedIds.add(key);
+  const on = selectedIds.has(key);
+  document.querySelectorAll(`#cards [data-id="${key}"]`).forEach(el => {
+    el.classList.toggle('selected', on);
+    const b = el.querySelector('.sel-box');
+    if (b) b.classList.toggle('on', on);
+  });
+  renderSelBar();
+}
+
+function selectAllVisible() {
+  getDisplayItems().forEach(it => selectedIds.add(String(it.id)));
+  renderCards();
+}
+
+function selectAllFailed() {
+  allData.forEach(it => {
+    if ((checkResults[String(it.id)] || {}).state === 'dead') selectedIds.add(String(it.id));
+  });
+  renderCards();
+}
+
+function clearSelection() {
+  selectedIds.clear();
+  renderCards();
+}
+
+function renderSelBar() {
+  const bar = document.getElementById('selBar');
+  if (!bar) return;
+  if (!selectMode) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  const n = selectedIds.size;
+  let deadTotal = 0;
+  allData.forEach(it => { if ((checkResults[String(it.id)] || {}).state === 'dead') deadTotal++; });
+  bar.style.display = 'flex';
+  bar.innerHTML = `
+    <span class="sel-info">批量删除：已选 <b>${n}</b> 条</span>
+    <button class="chip" onclick="selectAllVisible()">全选当前视图（${getDisplayItems().length}）</button>
+    <button class="chip" onclick="selectAllFailed()"${deadTotal ? '' : ' disabled'}>全选失效（${deadTotal}）</button>
+    <button class="chip" onclick="clearSelection()"${n ? '' : ' disabled'}>清空</button>
+    <span class="chk-spacer"></span>
+    <button class="chip danger solid" onclick="batchDeleteSelected()"${n ? '' : ' disabled'}>删除选中（${n}）</button>
+    <button class="chip" onclick="toggleSelectMode()">退出</button>`;
+}
+
+async function batchDeleteSelected() {
+  const ids = [...selectedIds];
+  if (!ids.length) return;
+  const names = ids.slice(0, 5).map(id => {
+    const it = allData.find(x => String(x.id) === id);
+    return it ? cleanName(it.name) : id;
+  });
+  if (window.JGY && JGY.confirm) {
+    const ok = await JGY.confirm({
+      title: '批量删除书签',
+      message: `将删除 ${ids.length} 条书签：\n${names.join('、')}${ids.length > 5 ? ' …等' : ''}\n删除只影响本地；若要同步云端，删除后请再点「上传到云端」。`,
+      confirmText: `删除 ${ids.length} 条`, cancelText: '取消', type: 'danger'
+    });
+    if (!ok) return;
+  }
+  try {
+    const r = await fetch(server + '/batch-delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids })
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || '删除失败');
+    ids.forEach(id => { delete checkResults[String(id)]; });
+    selectedIds.clear();
+    selectMode = false;
+    const btn = document.getElementById('batchDelBtn');
+    if (btn) btn.classList.remove('active');
+    const txt = document.getElementById('batchDelText');
+    if (txt) txt.textContent = '批量删除';
+    tip(`已删除 ${d.deleted} 条书签`, 'success');
+    await loadData();
+  } catch (e) { tip('批量删除失败：' + (e.message || e), 'error'); }
 }
 
 // ==================== 拖拽：自定义拖拽影像 + FLIP 让位动画 ====================
@@ -736,9 +1049,23 @@ function initDragAndDrop() {
   // 容器级监听（用属性赋值，避免重复绑定）
   wrap.ondragover = onCardsDragOver;
   wrap.ondrop = e => { e.preventDefault(); };
+
+  // 选择模式：捕获阶段拦截点击，点卡片/列表行 = 勾选，不跳转链接、不触发编辑/删除
+  if (!wrap._selBound) {
+    wrap._selBound = true;
+    wrap.addEventListener('click', e => {
+      if (!selectMode) return;
+      const el = e.target.closest('.card, .result-row');
+      if (!el || !el.dataset.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSelect(el.dataset.id);
+    }, true);
+  }
 }
 
 function onCardDragStart(e) {
+  if (selectMode) { e.preventDefault(); return; }   // 选择模式下不拖拽
   const card = e.currentTarget;
   const rect = card.getBoundingClientRect();
   dragCtx = { card, grabDX: e.clientX - rect.left, grabDY: e.clientY - rect.top };

@@ -173,7 +173,7 @@
   .jgy-dialog-icon.warn { background:#fef3c7 } .jgy-dialog-icon.danger { background:#fee2e2 }
   .jgy-dialog-icon.info { background:#dbeafe }
   .jgy-dialog-title { font-size:16px; font-weight:700; color:#1e293b; margin-bottom:7px }
-  .jgy-dialog-msg { font-size:13px; color:#64748b; line-height:1.65; word-break:break-word }
+  .jgy-dialog-msg { font-size:13px; color:#64748b; line-height:1.65; word-break:break-word; white-space:pre-line }
   .jgy-dialog-actions { display:flex; gap:10px; padding: 16px 22px 20px }
   .jgy-dialog-actions .jgy-btn { flex:1; padding:10px !important }
   .jgy-btn.cancel { background:#f1f5f9 !important; color:#475569 !important }

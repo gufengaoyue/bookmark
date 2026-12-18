@@ -22,6 +22,8 @@ Flask (3000) ── 静态页 + REST API ── static/api/links.json / groups.j
 - **新增收藏**：弹窗支持自动探测网站图标、选择已打开的浏览器标签页、选择/新建分组；探测的图标不落盘，关窗即清理。
 - **世界时间**：右上角浮窗显示多时区时间，可隐藏，不遮挡卡片。
 - **云同步**：立即同步 / 上传 / 下载 / 全量覆盖，增量比较 + 单次打包传图标 + 限流保护（详见[坚果云同步](#坚果云同步配置)）。
+- **批量检测链接**：后台并发检测全部书签是否失效（按域名分组串行、同域限速、429 即停，773 条约 40 秒）；结果分「正常 / 失效（仅 404/410）/ 无法确认（403、429、5xx、超时等）/ 跳过（非 http）」，卡片与列表显示徽标，支持「仅看失效 / 无法确认」筛选、随时停止；检测不改 `links.json`。
+- **批量删除**：`批量删除` 进入选择模式，勾选（或全选当前视图 / 全选失效）后用站内 danger 确认框确认，后端一次写盘、一次备份；删除只影响本地，需再点「上传到云端」才同步。
 - **自动备份**：每次写盘前备份 `links.json`；下载覆盖前还会备份图标目录。
 
 ---
@@ -41,8 +43,9 @@ Flask (3000) ── 静态页 + REST API ── static/api/links.json / groups.j
 
 ```
 web_api/
-├── server.py                 # Flask 入口：静态页 + 书签/分组/图标/同步 API
+├── server.py                 # Flask 入口：静态页 + 书签/分组/图标/同步/检测 API
 ├── webdav_sync.py            # 坚果云 WebDAV 同步：计划、增量比较、打包上传、备份
+├── link_check.py             # 书签链接批量检测：后台线程、按域名分组限速探测
 ├── requirements.txt          # Python 依赖
 ├── sync_config.json          # 坚果云凭据（git 忽略）
 ├── .sync_state.json          # 同步状态：文件哈希/ETag/上次计数（git 忽略）
@@ -56,6 +59,7 @@ web_api/
 │       ├── style.css / fav.css
 │       ├── links.json        # 书签数据（git 忽略）
 │       ├── groups.json       # 分组注册表，含空分组（git 忽略）
+│       ├── check_result.json # 最近一次链接检测结果（派生数据，git 忽略）
 │       └── icon/             # 本地图标（git 忽略）
 ├── browser_tabs.ps1          # 兜底方案：Windows UI Automation 枚举标签页（只有标题）
 ├── browser-ext/              # 可选：浏览器扩展「标签页桥」，把带网址的标签列表推给本服务
@@ -314,6 +318,12 @@ Start-Process -FilePath "C:\Python311\pythonw.exe" `
 | PUT    | `/api/links/<id>`                         | 更新（含改分组）                                                     |
 | DELETE | `/api/links/<id>`                         | 删除                                                                 |
 | POST   | `/api/links/order`                        | 保存拖拽后的顺序（按槽位回填，防丢条）                               |
+| POST   | `/api/links/batch-delete`                 | 批量删除（`{ids:[...]}`，一次写盘一次备份）                          |
+| POST   | `/api/links/check`                        | 启动后台批量检测（`{ids:[...]}` 可选，不传检测全部）                 |
+| GET    | `/api/links/check/progress`               | 检测进度（已检/总数、分类计数、ETA）                                 |
+| POST   | `/api/links/check/stop`                   | 停止检测                                                             |
+| GET    | `/api/links/check/results`                | 最近一次检测结果                                                     |
+| POST   | `/api/links/check/clear`                  | 清除检测结果                                                         |
 | GET    | `/api/groups`                             | 分组注册表                                                           |
 | POST   | `/api/groups`                             | 新建分组（可含 `/` 层级）                                          |
 | POST   | `/api/groups/rename`                      | 重命名（子分组一起改）                                               |

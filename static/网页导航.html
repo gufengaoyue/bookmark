@@ -28,6 +28,14 @@
               <span class="icon" id="viewToggleIcon"></span><span id="viewToggleText">卡片</span>
             </button>
 
+            <button id="checkBtn" class="collect-btn" onclick="startBatchCheck()" title="批量检测书签链接是否失效（后台运行）">
+              <span class="icon">🔎</span><span id="checkBtnText">批量检测</span>
+            </button>
+
+            <button id="batchDelBtn" class="collect-btn" onclick="toggleSelectMode()" title="进入选择模式，批量删除书签">
+              <span class="icon">🗑️</span><span id="batchDelText">批量删除</span>
+            </button>
+
             <!-- 收藏弹窗，动画效果 -->
             <div id="collectModal" class="modal">
               <div class="modal-content">
@@ -84,6 +92,8 @@
             </div>
         </aside>
         <main class="main-content">
+            <div id="checkBar" class="action-bar check-bar" style="display:none"></div>
+            <div id="selBar" class="action-bar sel-bar" style="display:none"></div>
             <div class="card-grid" id="cards" ></div>
         </main>
     </div>

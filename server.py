@@ -15,6 +15,7 @@ app = Flask(__name__)
 CORS(app)  # 允许跨域请求
 
 import webdav_sync  # 坚果云 WebDAV 同步模块
+import link_check    # 书签链接批量检测模块
 
 DATA_FILE = 'static/api/links.json'
 
@@ -813,6 +814,83 @@ def get_link(id):
         return jsonify(item)
     except Exception as error:
         return jsonify({"error": "服务器内部错误", "detail": str(error)}), 500
+
+
+# ==================== 批量检测链接是否失效 ====================
+
+@app.route('/api/links/check', methods=['POST'])
+def check_links_start():
+    """启动后台批量检测。body 可选 {ids:[...]}，不传则检测全部书签。"""
+    try:
+        body = request.json or {}
+        ids = body.get('ids')
+        data = load_data()
+        if isinstance(ids, list) and ids:
+            id_set = {str(x) for x in ids}
+            targets = [x for x in data if str(x.get('id')) in id_set]
+        else:
+            targets = data
+        info = link_check.start(targets)
+        return jsonify({'success': True, 'started': True, **info})
+    except RuntimeError as e:
+        return jsonify({'success': False, 'running': True, 'error': str(e)}), 409
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/links/check/progress', methods=['GET'])
+def check_links_progress():
+    return jsonify(link_check.progress())
+
+
+@app.route('/api/links/check/stop', methods=['POST'])
+def check_links_stop():
+    link_check.stop()
+    return jsonify({'success': True})
+
+
+@app.route('/api/links/check/results', methods=['GET'])
+def check_links_results():
+    return jsonify(link_check.load_results())
+
+
+@app.route('/api/links/check/clear', methods=['POST'])
+def check_links_clear():
+    try:
+        link_check.clear_results()
+        return jsonify({'success': True})
+    except RuntimeError as e:
+        return jsonify({'success': False, 'error': str(e)}), 409
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ==================== 批量删除书签 ====================
+
+@app.route('/api/links/batch-delete', methods=['POST'])
+def batch_delete_links():
+    """一次请求删除多条书签：只过滤一次、只写盘一次、只备份一次。"""
+    try:
+        body = request.json or {}
+        ids = body.get('ids')
+        if not isinstance(ids, list) or not ids:
+            return jsonify({'error': '缺少 ids'}), 400
+        id_set = {str(x) for x in ids}
+        data = load_data()
+        new_data = [item for item in data if str(item.get('id')) not in id_set]
+        deleted = len(data) - len(new_data)
+        if deleted <= 0:
+            return jsonify({'success': True, 'deleted': 0, 'remaining': len(data)})
+        save_data(new_data)
+        try:
+            link_check.drop([str(x.get('id')) for x in data
+                             if str(x.get('id')) in id_set])
+        except Exception:
+            pass
+        return jsonify({'success': True, 'deleted': deleted,
+                        'remaining': len(new_data)})
+    except Exception as e:
+        return jsonify({'error': '批量删除失败', 'detail': str(e)}), 500
 
 
 # ==================== 坚果云同步相关接口 ====================
