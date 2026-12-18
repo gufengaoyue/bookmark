@@ -916,13 +916,6 @@ function setCheckFilter(f) {
 }
 
 async function clearCheckResults() {
-  if (window.JGY && JGY.confirm) {
-    const ok = await JGY.confirm({
-      title: '清除检测结果', message: '会清掉最近一次的检测结果（不影响书签本身）。',
-      confirmText: '清除', cancelText: '取消', type: 'warn'
-    });
-    if (!ok) return;
-  }
   try {
     const r = await fetch(CHECK_API + '/clear', { method: 'POST' });
     const d = await r.json();
@@ -938,21 +931,13 @@ async function startBatchCheck() {
   if (checkPollTimer) { tip('检测正在进行中，请等它结束或点「停止」', 'info'); return; }
   const total = allData.length;
   if (!total) { tip('还没有书签可检测', 'warn'); return; }
-  if (window.JGY && JGY.confirm) {
-    const ok = await JGY.confirm({
-      title: '批量检测书签链接',
-      message: `将检测全部 ${total} 条书签的链接是否可访问（非 http 链接自动跳过）。\n后台运行，可继续使用页面，大约 1~3 分钟。`,
-      confirmText: '开始检测', cancelText: '取消', type: 'info'
-    });
-    if (!ok) return;
-  }
   try {
     const r = await fetch(CHECK_API, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || '启动失败');
-    tip(`已开始检测 ${d.total || total} 条书签（${d.hosts || 0} 个域名）`, 'info');
+    tip(`已开始后台检测 ${d.total || total} 条书签（${d.hosts || 0} 个域名），结果会显示在上方进度条`, 'success');
     startCheckPolling();
   } catch (e) { tip('检测启动失败：' + (e.message || e), 'error'); }
 }
