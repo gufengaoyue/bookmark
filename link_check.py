@@ -5,16 +5,24 @@
 - 按域名分组：同一域名串行请求（间隔 0.25s），不同域名用线程池并发（默认 20 线程）
 - 每条链接只发 1 次 GET（带 Range: bytes=0-1023，只读前 1KB 就断开），不做 HEAD+GET 两次
 - 带真实浏览器 UA；最多跟 5 次跳转；单条超时 7s
+- 两步探测：一个域名有多条链接时，先探主域根路径（如 https://www.hello-algo.com/）；
+  主域网络层不通（DNS/拒绝/证书/超时/连接重置）则整个域名直接沿用该结论，
+  不再逐条耗超时；主域在线（哪怕 403/404/5xx）才继续逐条探各路径。主域健康状态
+  在内存里缓存 10 分钟，重复检测不重复探。
 - 命中 429 立即停止该域名剩余链接（记为 unknown / rate_limited），不再继续撞
-- 域名级错误（DNS 失败 / 连接被拒 / 证书错误）跳过该域名剩余链接，省掉 5~50 次无谓超时
 - 只有 404 / 410 判为 dead（确定失效）；403 / 429 / 5xx / 超时 / 网络错误一律 unknown
+- 被 401/403/405/429/451 拦下的链接，用系统 curl 再复核一次（规避 urllib 固定
+  Connection: close 被部分 WAF 判为机器人而误返 429 的问题）
 - 非 http(s) 链接（javascript: / file: / chrome: 等）直接 skipped
 - 检测结果不改 links.json，只写 static/api/check_result.json（派生数据，已 gitignore）
 """
+import http.client
 import json
 import os
+import shutil
 import socket
 import ssl
+import subprocess
 import threading
 import time
 import urllib.error
@@ -55,8 +63,66 @@ _STATE = {
     'cancel': False, 'canceled': False, 'error': None,
 }
 
-# 域名级故障：同一域名剩余链接不必再试
-_HOST_FATAL = ('dns_error', 'refused', 'ssl_error')
+# 域名级故障（网络层不通）：同一域名剩余链接不必再试，直接沿用同一结论
+_HOST_FATAL = ('dns_error', 'refused', 'ssl_error', 'timeout', 'reset', 'disconnected')
+
+# 主域健康状态缓存：host -> (时间戳, 是否可达, 不可达原因)，避免重复跑检测时重复探主域
+_HOST_CACHE = {}
+_HOST_CACHE_TTL = 600
+
+# 被 401/403/405/429/451 拦下时，用系统 curl 再复核一次：
+# 有些站点（如 Vercel 上的 hello-algo）会因 Python urllib 固定发送 Connection: close
+# 而返回 429，curl 发出的请求则能正常 200/206，避免把可访问的链接误判为「无法确认」。
+_CURL_FALLBACK_CODES = (401, 403, 405, 429, 451)
+
+
+def _find_curl():
+    if os.environ.get('WEB_API_CHECK_CURL', '1') == '0':
+        return None
+    if os.name == 'nt':
+        p = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'curl.exe')
+        if os.path.isfile(p):
+            return p
+    return shutil.which('curl')
+
+
+_CURL_EXE = _find_curl()
+
+
+def _curl_probe(url):
+    """用系统 curl 复测一次。成功返回 (state, code, reason)，否则 None。"""
+    if not _CURL_EXE:
+        return None
+    cmd = [
+        _CURL_EXE, '-s', '-o', os.devnull, '-L', '--max-redirs', str(MAX_REDIRECTS),
+        '--max-time', str(int(TIMEOUT)), '-A', UA,
+        '-H', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        '-H', 'Accept-Language: zh-CN,zh;q=0.9,en;q=0.8',
+        '-H', 'Range: bytes=0-1023',
+        '-w', '%{http_code}', url,
+    ]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT + 4,
+                           errors='ignore')
+    except Exception:
+        return None
+    try:
+        code = int((p.stdout or '').strip())
+    except ValueError:
+        return None
+    if code == 0:
+        return None
+    if 200 <= code < 400 or code == 416:
+        return 'ok', code, ''
+    if code in (404, 410):
+        return 'dead', code, 'not_found'
+    if code == 429:
+        return 'unknown', code, 'rate_limited'
+    if code in (401, 403, 407, 451):
+        return 'unknown', code, 'blocked'
+    if code >= 500:
+        return 'unknown', code, 'server_error'
+    return None
 
 
 def _host_of(url):
@@ -111,6 +177,10 @@ def _probe(url):
             return 'unknown', 0, 'timeout'
         if isinstance(reason, ConnectionRefusedError):
             return 'unknown', 0, 'refused'
+        if isinstance(reason, http.client.RemoteDisconnected):
+            return 'unknown', 0, 'disconnected'
+        if isinstance(reason, (ConnectionResetError, ConnectionAbortedError)):
+            return 'unknown', 0, 'reset'
         return 'unknown', 0, str(reason)[:120] or 'network_error'
     except (socket.timeout, TimeoutError):
         return 'unknown', 0, 'timeout'
@@ -118,6 +188,10 @@ def _probe(url):
         return 'unknown', 0, 'ssl_error'
     except ConnectionRefusedError:
         return 'unknown', 0, 'refused'
+    except http.client.RemoteDisconnected:
+        return 'unknown', 0, 'disconnected'
+    except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+        return 'unknown', 0, 'reset'
     except Exception as e:
         return 'unknown', 0, (type(e).__name__ + ': ' + str(e))[:120]
 
@@ -131,9 +205,52 @@ def _record(lid, state, code, reason, url, ms):
         _STATE[state] = _STATE.get(state, 0) + 1
 
 
+def _probe_once(url):
+    """urllib 探测；被 401/403/405/429/451 拦下时用 curl 复核一次。"""
+    state, code, reason = _probe(url)
+    if state == 'unknown' and code in _CURL_FALLBACK_CODES:
+        alt = _curl_probe(url)
+        if alt is not None:
+            state, code, reason = alt
+    return state, code, reason
+
+
+def _host_gate(host, entries):
+    """两步探测的第一步：多链接域名先探主域根路径。
+
+    返回 None 表示主域网络层可达（继续逐条探测各链接）；
+    返回原因字符串表示主域网络层不通（timeout / dns_error / refused / ssl_error /
+    reset / disconnected），该域名下所有链接直接沿用同一结论，不再逐条耗超时。
+    只把「网络层不通」当门禁：主域返回 403/404/5xx 说明服务器在线，路径仍然要逐条探。
+    """
+    now = time.time()
+    hit = _HOST_CACHE.get(host)
+    if hit and now - hit[0] < _HOST_CACHE_TTL:
+        return None if hit[1] else hit[2]
+    scheme = (urllib.parse.urlsplit(entries[0][1]).scheme or 'https').lower()
+    root = f'{scheme}://{host}/'
+    state, code, reason = _probe_once(root)
+    if state == 'unknown' and reason in _HOST_FATAL:
+        _HOST_CACHE[host] = (now, False, reason)
+        return reason
+    _HOST_CACHE[host] = (now, True, '')
+    return None
+
+
 def _worker(host, entries):
     """处理同一个域名的所有链接：串行 + 间隔，遇到限流/域名故障就跳过剩余。"""
     stop_reason = None
+
+    # 多链接域名：先探主域做门禁（单链接域名直接用该链接本身判断，不额外多发请求）
+    if len(entries) > 1 and not _STATE['cancel']:
+        t0 = time.time()
+        gate = _host_gate(host, entries)
+        if gate:
+            ms = int((time.time() - t0) * 1000)
+            for j, (lid, url) in enumerate(entries):
+                _record(lid, 'unknown', 0, gate, url, ms if j == 0 else 0)
+            return
+
     for i, (lid, url) in enumerate(entries):
         if _STATE['cancel']:
             for j in range(i, len(entries)):
@@ -143,7 +260,7 @@ def _worker(host, entries):
             _record(lid, 'unknown', 0, stop_reason, url, 0)
             continue
         t0 = time.time()
-        state, code, reason = _probe(url)
+        state, code, reason = _probe_once(url)
         ms = int((time.time() - t0) * 1000)
         _record(lid, state, code, reason, url, ms)
         if state == 'unknown' and (reason == 'rate_limited' or reason in _HOST_FATAL):

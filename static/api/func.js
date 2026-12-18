@@ -667,13 +667,43 @@ const CHECK_STATE_INFO = {
   skipped: { cls: 'skipped', sym: '–', label: '已跳过' },
 };
 
+// 检测原因的中文说明（tooltip 用）
+const CHECK_REASON_TEXT = {
+  not_found: '页面不存在',
+  timeout: '超时',
+  blocked: '被网站拦截（反爬）',
+  rate_limited: '被限流（429）',
+  server_error: '服务器错误',
+  dns_error: '域名解析失败',
+  refused: '连接被拒绝',
+  ssl_error: '证书 / HTTPS 错误',
+  reset: '连接被重置',
+  disconnected: '服务器断开连接',
+  bad_status: '服务器响应异常',
+  canceled: '检测已停止',
+  non_http: '非 http 链接',
+  http_405: '服务器拒绝请求（405）',
+  http_424: '依赖失败（424）',
+  http_412: '前置条件失败（412）',
+  http_418: '被网站拦截（418）',
+  http_302: '重定向异常',
+  http_400: '请求被拒绝（400）',
+  http_406: '请求被拒绝（406）',
+  http_408: '请求超时（408）',
+};
+
 function checkTipText(r) {
   const info = CHECK_STATE_INFO[r.state] || CHECK_STATE_INFO.unknown;
-  let s = info.label;
-  if (r.code) s += ` · HTTP ${r.code}`;
-  if (r.reason && r.reason !== 'non_http' && r.reason !== 'not_found') s += ` · ${r.reason}`;
-  if (r.ms) s += ` · ${r.ms}ms`;
-  return s;
+  const parts = [info.label];
+  const rt = CHECK_REASON_TEXT[r.reason];
+  if (r.reason && r.reason !== 'non_http' && r.reason !== 'not_found') {
+    parts.push(rt || r.reason);
+    if (r.code && !(rt && rt.includes(String(r.code)))) parts.push('HTTP ' + r.code);
+  } else if (r.code) {
+    parts.push('HTTP ' + r.code);
+  }
+  if (r.ms) parts.push(r.ms + 'ms');
+  return parts.join(' · ');
 }
 
 function checkBadgeHtml(item) {
