@@ -821,6 +821,7 @@ body.timezone-hidden .main-content {
 }
 
 .chk-eta { font-size: 12px; color: #7b8aa3; white-space: nowrap; }
+.chk-hint { font-size: 12px; color: #8a9bb0; white-space: nowrap; }
 
 /* 检测结果徽标（卡片标题 / 列表名称前） */
 .chk-badge {

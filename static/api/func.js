@@ -643,15 +643,20 @@ function escapeHtml(s) {
 function escapeAttr(s) { return escapeHtml(s); }
 
 // 当前视图要显示的书签 = 分组/搜索 + 检测结果筛选
+// 「仅看失效 / 无法确认」是特殊视图：跨全库显示，不受当前分组限制
 function getDisplayItems() {
-  let items = getVisibleItems();
   if (checkFilter !== 'all') {
-    items = items.filter(it => {
+    const kw = filterText;
+    return allData.filter(it => {
       const r = checkResults[String(it.id)];
-      return r && r.state === checkFilter;
+      if (!r || r.state !== checkFilter) return false;
+      if (!kw) return true;
+      const name = (it.name || '').toLowerCase();
+      const url = (it.url || '').toLowerCase();
+      return name.includes(kw) || url.includes(kw);
     });
   }
-  return items;
+  return getVisibleItems();
 }
 
 // ---------- 检测结果徽标 ----------
@@ -692,7 +697,7 @@ function renderCards() {
 
     if (!items.length) {
       let msg;
-      if (checkFilter !== 'all') msg = checkFilter === 'dead' ? '当前视图没有「失效」的书签' : '当前视图没有「无法确认」的书签';
+      if (checkFilter !== 'all') msg = checkFilter === 'dead' ? '全库没有「失效」的书签' : '全库没有「无法确认」的书签';
       else if (searching) msg = '没有找到匹配的书签';
       else msg = `「${activeGroup}」还没有书签，把卡片拖进来就能收进这个分组`;
       container.innerHTML = `<div class="empty-tip">${escapeHtml(msg)}</div>`;
@@ -869,6 +874,7 @@ function renderCheckBar() {
     <button class="chip${checkFilter === 'all' ? ' on' : ''}" onclick="setCheckFilter('all')">全部</button>
     <button class="chip dead${checkFilter === 'dead' ? ' on' : ''}" onclick="setCheckFilter('dead')">仅看失效（${s.dead || 0}）</button>
     <button class="chip unknown${checkFilter === 'unknown' ? ' on' : ''}" onclick="setCheckFilter('unknown')">无法确认（${s.unknown || 0}）</button>
+    ${checkFilter !== 'all' ? '<span class="chk-hint">筛选结果跨全部分组显示</span>' : ''}
     <span class="chk-spacer"></span>
     <button class="chip" onclick="clearCheckResults()">清除结果</button>`;
 }
