@@ -663,6 +663,7 @@ function getDisplayItems() {
 const CHECK_STATE_INFO = {
   ok:      { cls: 'ok',      sym: '✓', label: '正常' },
   dead:    { cls: 'dead',    sym: '✕', label: '失效' },
+  limited: { cls: 'limited', sym: '⊘', label: '受限（站点在线·反爬拦截）' },
   unknown: { cls: 'unknown', sym: '!', label: '无法确认' },
   skipped: { cls: 'skipped', sym: '–', label: '已跳过' },
 };
@@ -670,8 +671,9 @@ const CHECK_STATE_INFO = {
 // 检测原因的中文说明（tooltip 用）
 const CHECK_REASON_TEXT = {
   not_found: '页面不存在',
+  dns_not_found: '域名不存在（无法解析）',
   timeout: '超时',
-  blocked: '被网站拦截（反爬）',
+  blocked: '站点在线，但拒绝自动访问（反爬 / 需验证）',
   rate_limited: '被限流（429）',
   server_error: '服务器错误',
   dns_error: '域名解析失败',
@@ -727,7 +729,7 @@ function renderCards() {
 
     if (!items.length) {
       let msg;
-      if (checkFilter !== 'all') msg = checkFilter === 'dead' ? '全库没有「失效」的书签' : '全库没有「无法确认」的书签';
+      if (checkFilter !== 'all') msg = `全库没有「${{ dead: '失效', limited: '受限', unknown: '无法确认' }[checkFilter] || checkFilter}」的书签`;
       else if (searching) msg = '没有找到匹配的书签';
       else msg = `「${activeGroup}」还没有书签，把卡片拖进来就能收进这个分组`;
       container.innerHTML = `<div class="empty-tip">${escapeHtml(msg)}</div>`;
@@ -867,7 +869,7 @@ function startCheckPolling() {
       renderCards();
       if (p.error) tip('检测出错：' + p.error, 'error');
       else if (p.canceled) tip(`检测已停止：已检 ${p.done}/${p.total}`, 'warn');
-      else tip(`检测完成：正常 ${p.ok} · 失效 ${p.dead} · 无法确认 ${p.unknown}`, p.dead ? 'warn' : 'success');
+      else tip(`检测完成：正常 ${p.ok} · 失效 ${p.dead} · 受限 ${p.limited || 0} · 无法确认 ${p.unknown}`, p.dead ? 'warn' : 'success');
     } catch (e) { /* 本地服务偶发抖动，下一轮再试 */ }
   };
   checkPollTimer = setInterval(tick, 1000);
@@ -885,6 +887,7 @@ function updateCheckRunningUI(p) {
     <span class="chk-sum">检测中 ${done}/${total}（${pct}%）</span>
     <span class="chk-mini ok">正常 ${p.ok || 0}</span>
     <span class="chk-mini dead">失效 ${p.dead || 0}</span>
+    <span class="chk-mini limited">受限 ${p.limited || 0}</span>
     <span class="chk-mini unknown">无法确认 ${p.unknown || 0}</span>
     <div class="chk-progress"><i style="width:${pct}%"></i></div>
     <span class="chk-eta">${p.eta ? '剩余约 ' + fmtEta(p.eta) : ''}</span>
@@ -897,12 +900,14 @@ function renderCheckBar() {
   if (!bar || checkPollTimer) return;   // 检测运行中由 updateCheckRunningUI 接管
   if (!checkMeta) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
   const s = checkMeta.summary || {};
+  const limitedN = s.limited || 0;
   bar.style.display = 'flex';
   bar.className = 'action-bar check-bar';
   bar.innerHTML = `
-    <span class="chk-sum">最近检测 ${escapeHtml(formatStamp(checkMeta.checked_at))} · 正常 ${s.ok || 0} · 失效 ${s.dead || 0} · 无法确认 ${s.unknown || 0} · 跳过 ${s.skipped || 0}</span>
+    <span class="chk-sum" title="「受限」= 站点在线，但服务器拒绝自动访问（反爬/需验证），无法据此判断单条链接死活">最近检测 ${escapeHtml(formatStamp(checkMeta.checked_at))} · 正常 ${s.ok || 0} · 失效 ${s.dead || 0} · 受限 ${limitedN} · 无法确认 ${s.unknown || 0} · 跳过 ${s.skipped || 0}</span>
     <button class="chip${checkFilter === 'all' ? ' on' : ''}" onclick="setCheckFilter('all')">全部</button>
     <button class="chip dead${checkFilter === 'dead' ? ' on' : ''}" onclick="setCheckFilter('dead')">仅看失效（${s.dead || 0}）</button>
+    ${limitedN ? `<button class="chip limited${checkFilter === 'limited' ? ' on' : ''}" onclick="setCheckFilter('limited')">反爬受限（${limitedN}）</button>` : ''}
     <button class="chip unknown${checkFilter === 'unknown' ? ' on' : ''}" onclick="setCheckFilter('unknown')">无法确认（${s.unknown || 0}）</button>
     ${checkFilter !== 'all' ? '<span class="chk-hint">筛选结果跨全部分组显示</span>' : ''}
     <span class="chk-spacer"></span>
@@ -910,7 +915,7 @@ function renderCheckBar() {
 }
 
 function setCheckFilter(f) {
-  checkFilter = (f === 'dead' || f === 'unknown') ? f : 'all';
+  checkFilter = (f === 'dead' || f === 'unknown' || f === 'limited') ? f : 'all';
   renderCheckBar();
   renderCards();
 }

@@ -791,6 +791,8 @@ body.timezone-hidden .main-content {
 .action-bar .chip.on { background: #147f95; border-color: #147f95; color: #fff; }
 .action-bar .chip.dead { color: #c0392b; border-color: #f1c4bd; }
 .action-bar .chip.dead.on { background: #e2564a; border-color: #e2564a; color: #fff; }
+.action-bar .chip.limited { color: #3b6ea5; border-color: #bcd3ea; }
+.action-bar .chip.limited.on { background: #4a86c5; border-color: #4a86c5; color: #fff; }
 .action-bar .chip.unknown { color: #b26a00; border-color: #f0d9a8; }
 .action-bar .chip.unknown.on { background: #f0a020; border-color: #f0a020; color: #fff; }
 .action-bar .chip.danger.solid { background: #e2564a; border-color: #e2564a; color: #fff; }
@@ -801,6 +803,7 @@ body.timezone-hidden .main-content {
 .check-bar .chk-mini { font-size: 12px; white-space: nowrap; }
 .check-bar .chk-mini.ok { color: #1e9f5c; }
 .check-bar .chk-mini.dead { color: #d14336; }
+.check-bar .chk-mini.limited { color: #3b6ea5; }
 .check-bar .chk-mini.unknown { color: #c27a00; }
 
 .chk-progress {
@@ -842,6 +845,7 @@ body.timezone-hidden .main-content {
 
 .chk-badge.ok { background: #dff5e9; color: #1e9f5c; }
 .chk-badge.dead { background: #fde3df; color: #d14336; }
+.chk-badge.limited { background: #e3edf7; color: #3b6ea5; }
 .chk-badge.unknown { background: #fdf0d6; color: #b26a00; }
 .chk-badge.skipped { background: #eef2f6; color: #8aa0b8; }
 
